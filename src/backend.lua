@@ -160,11 +160,6 @@ function luarocks.setup(state, opts)
 		absolute_name = absoluteName,
 		normalize     = path.normalize,
 	}
-	loaded["luarocks.path"] = {
-		lib_dir     = function(_name, _version) return libDir end,
-		lua_dir     = |_name, _version| -> libDir,
-		install_dir = |_name, _version| -> libDir,
-	}
 	-- `variables` mirrors LuaRocks' cfg.variables: backends read LUA/LUA_INCDIR/
 	-- LUA_LIBDIR/LIBDIR/LUADIR from it (the `command` backend runs $(LUA)).
 	---@type table<string, string>
@@ -179,6 +174,15 @@ function luarocks.setup(state, opts)
 	if opts.variables then
 		for k, v in pairs(opts.variables) do variables[k] = v end
 	end
+
+	loaded["luarocks.path"] = {
+		lib_dir     = |_name, _version| -> variables.LIBDIR,
+		lua_dir     = |_name, _version| -> variables.LUADIR,
+		bin_dir     = |_name, _version| -> variables.BINDIR or libDir,
+		conf_dir    = |_name, _version| -> variables.CONFDIR or libDir,
+		doc_dir     = |_name, _version| -> variables.DOCDIR or libDir,
+		install_dir = |_name, _version| -> variables.PREFIX or libDir,
+	}
 
 	loaded["luarocks.core.cfg"] = {
 		lua_version            = "5.1",
@@ -200,6 +204,14 @@ function luarocks.setup(state, opts)
 	-- The bridge can't pass a guest env table to a host callback, so flattening happens guest-side.
 	local ok, err = state:load([[
 		local fs_list, fs_find = ...
+		-- Some go around luarocks.fs. What they print would be in the middle of what the program itself shows.
+		os.execute = function(command)
+			if command == nil then return 1 end
+			return package.loaded["luarocks.fs"].execute(command) and 0 or 256
+		end
+		print = function() end
+		io.write = function() return true end
+		io.stdout = { write = function(self) return self end, flush = function() end, setvbuf = function() end, close = function() end }
 		local fs = package.loaded["luarocks.fs"]
 		function fs.execute_env(envs, cmd)
 			local parts = {}

@@ -174,6 +174,17 @@ local CACHE_CLEAR = [==[
 	for i = 1, #drop do tbl[drop[i]] = nil end
 ]==]
 
+--- What Lua itself has loaded: `require "string"` is allowed anywhere. The modules of a backend see these as globals
+--- already.
+local STANDARD_MODULES = [==[
+	local loaded = ...
+	for _, name in ipairs({ "string", "table", "math", "io", "os", "debug", "coroutine", "package", "bit", "jit" }) do
+		loaded[name] = _G[name]
+	end
+	-- The one of the program, which is there in LuaRocks.
+	_G.arg = { [-1] = "lua", [0] = "luarocks" }
+]==]
+
 --- Run `fn` against a fresh guest state: an instruction limit (which also keeps the
 --- guest on the interpreter, so the count hook fires) and a memory cap.
 ---@param opts rocked.SandboxOpts?
@@ -214,6 +225,10 @@ local function sandbox(opts, names, fn)
 			if cache then
 				const cleared = clear:pcall(cache)
 				if not cleared then error("rocked: cannot clear package." .. field, 0) end
+				if field == "loaded" then
+					const isFilled, err = state:load(STANDARD_MODULES, "@rocked-modules"):setMode("text"):pcall(cache)
+					if not isFilled then error("rocked: cannot fill package.loaded: " .. tostring(err), 0) end
+				end
 			end
 		end
 	end
@@ -282,12 +297,12 @@ function rocked.parse(spec, permissions)
 	end)
 end
 
---- Names may contain dots, so the name ends at the first whitespace, not the first '.'/operator.
+--- It may be the rock of a certain user: "user/name". Names may contain dots, so the name ends at the first whitespace, not the first '.'/operator.
 ---@param depStr string
 ---@return string? name
 ---@return string? version # Constraint such as ">= 1.1.0"; nil when unconstrained
 function rocked.parseDependency(depStr)
-	local name, rest = depStr:match("^([%w%.%-_]+)%s*(.*)")
+	local name, rest = depStr:match("^([%w%.%-_]+/?[%w%.%-_]*)%s*(.*)")
 	if not name then return nil, nil end
 	return name, rest ~= "" ? rest : nil
 end
