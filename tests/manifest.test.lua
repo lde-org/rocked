@@ -1,5 +1,6 @@
 const test = require("lde-test")
 const manifests = require("rocked.manifest")
+const rockVersions = require("rocked.version")
 const Manifest = manifests.Manifest
 
 const MANIFEST = [[
@@ -56,30 +57,30 @@ end
 
 test.it("finds quoted package", function()
 	local m = Manifest.new(MANIFEST)
-	local versions = m:package("luafilesystem")
-	test.truthy(versions) ---@cast versions -nil
-	test.truthy(versions["1.8.0-1"])
-	test.equal(versions["1.8.0-1"]?.[1]?.arch, "rockspec")
+	local known = m:package("luafilesystem")
+	test.truthy(known) ---@cast versions -nil
+	test.truthy(known["1.8.0-1"])
+	test.equal(known["1.8.0-1"]?.[1]?.arch, "rockspec")
 end)
 
 test.it("finds unquoted package (ident key)", function()
 	local m = Manifest.new(MANIFEST)
-	local versions = m:package("luasystem")
-	test.truthy(versions) ---@cast versions -nil
-	test.truthy(versions["0.5.0-1"])
+	local known = m:package("luasystem")
+	test.truthy(known) ---@cast versions -nil
+	test.truthy(known["0.5.0-1"])
 end)
 
 test.it("returns all versions for a package", function()
 	local m = Manifest.new(MANIFEST)
-	local versions = m:package("luafilesystem") ---@cast versions -nil
-	test.truthy(versions["1.8.0-1"])
-	test.truthy(versions["1.7.0-2"])
+	local known = m:package("luafilesystem") ---@cast versions -nil
+	test.truthy(known["1.8.0-1"])
+	test.truthy(known["1.7.0-2"])
 end)
 
 test.it("returns multiple arch entries per version", function()
 	local m = Manifest.new(MANIFEST)
-	local versions = m:package("luafilesystem") ---@cast versions -nil
-	local entries = versions["1.8.0-1"]
+	local known = m:package("luafilesystem") ---@cast versions -nil
+	local entries = known["1.8.0-1"]
 	test.equal(entries?.[1]?.arch, "rockspec")
 	test.equal(entries?.[2]?.arch, "src")
 end)
@@ -91,8 +92,8 @@ end)
 
 test.it("handles non-rockspec only entries", function()
 	local m = Manifest.new(MANIFEST)
-	local versions = m:package("some-pkg") ---@cast versions -nil
-	test.equal(versions["1.0.0-1"]?.[1]?.arch, "src")
+	local known = m:package("some-pkg") ---@cast versions -nil
+	test.equal(known["1.0.0-1"]?.[1]?.arch, "src")
 end)
 
 test.it("getUrl prefers src over rockspec", function()
@@ -158,32 +159,32 @@ end)
 --
 
 test.it("satisfies orders by numeric parts and revision", function()
-	test.truthy(manifests.satisfies("1.8.0-1", ">=", "1.7.0-2"))
-	test.falsy(manifests.satisfies("1.7.0-2", ">=", "1.8.0-1"))
-	test.truthy(manifests.satisfies("1.8.0-2", ">", "1.8.0-1"), "revision must sort: 1.8.0-2 > 1.8.0-1")
-	test.falsy(manifests.satisfies("1.8.0-1", ">", "1.8.0-2"))
-	test.truthy(manifests.satisfies("1.10.0-1", ">", "1.9.0-1"), "10 must sort after 9 (numeric, not lexicographic)")
+	test.truthy(rockVersions.satisfies("1.8.0-1", ">= 1.7.0-2"))
+	test.falsy(rockVersions.satisfies("1.7.0-2", ">= 1.8.0-1"))
+	test.truthy(rockVersions.satisfies("1.8.0-2", "> 1.8.0-1"), "revision must sort: 1.8.0-2 > 1.8.0-1")
+	test.falsy(rockVersions.satisfies("1.8.0-1", "> 1.8.0-2"))
+	test.truthy(rockVersions.satisfies("1.10.0-1", "> 1.9.0-1"), "10 must sort after 9 (numeric, not lexicographic)")
 end)
 
 test.it("satisfies handles the comparison operators", function()
-	test.truthy(manifests.satisfies("1.5.0-1", "<=", "1.5.0-1"))
-	test.truthy(manifests.satisfies("1.5.0-1", "<", "1.6.0-1"))
-	test.truthy(manifests.satisfies("1.5.0-1", "==", "1.5.0-1"))
-	test.truthy(manifests.satisfies("1.5.0-1", "=", "1.5.0-1"))
-	test.truthy(manifests.satisfies("1.5.0-1", "~=", "1.6.0-1"))
-	test.falsy(manifests.satisfies("1.5.0-1", "~", "1.5.0-1"), "unknown operators never satisfy")
+	test.truthy(rockVersions.satisfies("1.5.0-1", "<= 1.5.0-1"))
+	test.truthy(rockVersions.satisfies("1.5.0-1", "< 1.6.0-1"))
+	test.truthy(rockVersions.satisfies("1.5.0-1", "== 1.5.0-1"))
+	test.truthy(rockVersions.satisfies("1.5.0-1", "= 1.5.0-1"))
+	test.truthy(rockVersions.satisfies("1.5.0-1", "~= 1.6.0-1"))
+	test.falsy(rockVersions.satisfies("1.5.0-1", "~ 1.5.0-1"), "unknown operators never satisfy")
 end)
 
 test.it("satisfies treats a missing revision as 0 (0.5-0 satisfies >= 0.5)", function()
-	test.truthy(manifests.satisfies("0.5-0", ">=", "0.5"))
-	test.truthy(manifests.satisfies("0.5", "==", "0.5-0"))
+	test.truthy(rockVersions.satisfies("0.5-0", ">= 0.5"))
+	test.truthy(rockVersions.satisfies("0.5", "== 0.5-0"))
 end)
 
 test.it("satisfies implements pessimistic ~> constraints", function()
-	test.truthy(manifests.satisfies("1.2.5-1", "~>", "1.2"))
-	test.falsy(manifests.satisfies("1.3.0-1", "~>", "1.2"), "~> 1.2 must exclude 1.3")
-	test.truthy(manifests.satisfies("1.9.0-1", "~>", "1"))
-	test.falsy(manifests.satisfies("2.0.0-1", "~>", "1"), "~> 1 must exclude 2.x")
+	test.truthy(rockVersions.satisfies("1.2.5-1", "~> 1.2"))
+	test.falsy(rockVersions.satisfies("1.3.0-1", "~> 1.2"), "~> 1.2 must exclude 1.3")
+	test.truthy(rockVersions.satisfies("1.9.0-1", "~> 1"))
+	test.falsy(rockVersions.satisfies("2.0.0-1", "~> 1"), "~> 1 must exclude 2.x")
 end)
 
 --
@@ -256,4 +257,26 @@ test.it("listBest resolves a bare version to the best revision", function()
 	local best = manifests.listBest(m, "luafilesystem", "1.8.0")
 	test.equal(#best, 1)
 	test.equal(best[1]?.version, "1.8.0-1")
+end)
+
+test.it("a version without a revision stands for all of them", function()
+	test.truthy(rockVersions.satisfies("1.0.2-1", "== 1.0.2"))
+	test.truthy(rockVersions.satisfies("0.4.1-3", "= 0.4.1"))
+	test.falsy(rockVersions.satisfies("1.0.2-1", "== 1.0.2-2"))
+	test.truthy(rockVersions.satisfies("1.0.2-7", "<= 1.0.2"))
+	test.falsy(rockVersions.satisfies("1.0.2-7", "> 1.0.2"))
+	test.truthy(rockVersions.satisfies("1.2.9-1", "~> 1.2"))
+	test.falsy(rockVersions.satisfies("1.3-1", "~> 1.2"))
+	test.truthy(rockVersions.satisfies("1.2-1", "~> 1"))
+	test.falsy(rockVersions.satisfies("1.5-1", ">= 1, < 1.5"))
+	test.truthy(rockVersions.satisfies("1.5-1", "1.5"))
+end)
+
+test.it("words in a version have an order", function()
+	const ordered = { "1.0alpha1-1", "1.0beta1-1", "1.0beta2-1", "1.0rc1-1", "1.0-1", "1.0.1-1", "scm-1", "dev-1" }
+	for index = 2, #ordered do
+		const older, newer = rockVersions.parse(ordered[index - 1]), rockVersions.parse(ordered[index])
+		test.truthy(rockVersions.compare(older, newer) < 0, ordered[index - 1] .. " is before " .. ordered[index])
+	end
+	test.truthy(rockVersions.satisfies("scm-1", ">= 3"))
 end)

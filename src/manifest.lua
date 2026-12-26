@@ -1,6 +1,8 @@
 --- The manifests of luarocks.org: which rocks there are, their versions, and where these are.
 const ffi = require("ffi")
 
+const versions = require("rocked.version")
+
 ffi.cdef [[
 	void* memchr(const void* s, int c, size_t n);
 ]]
@@ -133,17 +135,17 @@ function Manifest:package(name)
 
 	const block = raw:sub(braceStart, blockEnd)
 
-	local versions = {} ---@type table<string, rocked.ManifestEntry[]>
+	local found = {} ---@type table<string, rocked.ManifestEntry[]>
 	for verKey, verBody in block:gmatch('%["([^"]+)"%]%s*=%s*(%b{})') do
 		local entries = {} ---@type rocked.ManifestEntry[]
 		for arch in verBody:gmatch('arch%s*=%s*"([^"]+)"') do
 			entries[#entries + 1] = { arch = arch }
 		end
-		versions[verKey] = entries
+		found[verKey] = entries
 	end
 
-	cache[name] = versions
-	return versions
+	cache[name] = found
+	return found
 end
 
 --- Formats one manifest version's rockspec and src URLs.
@@ -164,86 +166,19 @@ local function urlsFor(name, version, entries)
 	return rockspecUrl, srcUrl
 end
 
----@param v string
----@return number[]
-local function parseVer(v)
-	-- Revision ("-N") sorts ("1.0.0-2" beats "1.0.0-1"); missing compares as 0, as LuaRocks does.
-	const base, rev = v:match("^([^%-]+)%-(%d+)$")
-	const parts = {}
-	for n in (base or v):gmatch("%d+") do
-		-- Only digits arrive, so `or 0` just keeps the element a number.
-		parts[#parts + 1] = tonumber(n) or 0
-	end
-	parts[#parts + 1] = tonumber(rev) or 0
-	return parts
-end
-
----@param a number[]
----@param b number[]
-local function cmpVer(a, b)
-	for i = 1, math.max(#a, #b) do
-		const d = (a[i] or 0) - (b[i] or 0)
-		if d ~= 0 then return d end
-	end
-	return 0
-end
-
---- "1.8.0" matches "1.8.0-1"; "1.8" matches every 1.8.x.
----@param versions table<string, any> # manifest version -> entries
+--- "1.8" without an operator is version 1.8, or if there is none, the newest 1.8.x.
+---@param sorted string[] # The newest one first.
 ---@param constraint string
-local function matchExactOrPrefix(versions, constraint)
-	if versions[constraint] then return constraint end
-
-	-- Drop the synthetic revision 0 so the constraint's parts prefix the candidate's.
-	const cparts = parseVer(constraint)
-	const prefix = {}
-	for i = 1, #cparts - 1 do prefix[i] = cparts[i] end
-
-	local best, bestParts ---@type string?, number[]?
-	for v in pairs(versions) do
-		local vparts = parseVer(v)
-		local ok = #vparts >= #prefix
-		for i = 1, #prefix do
-			if vparts[i] ~= prefix[i] then ok = false break end
-		end
-		-- best and bestParts are set together, so bestParts is non-nil here.
-		if ok and (not best or cmpVer(vparts, bestParts or {}) > 0) then
-			best, bestParts = v, vparts
-		end
+---@return string?
+local function findPlain(sorted, constraint)
+	const wanted = versions.parse(constraint)
+	for _, version in ipairs(sorted) do
+		if versions.compare(versions.parse(version), wanted) == 0 then return version end
 	end
-	return best
-end
-
----@param ver string
----@param op string
----@param constraint string
----@return boolean
-function manifests.satisfies(ver, op, constraint)
-	local c = cmpVer(parseVer(ver), parseVer(constraint))
-	if op == ">=" then
-		return c >= 0
-	elseif op == ">" then
-		return c > 0
-	elseif op == "<=" then
-		return c <= 0
-	elseif op == "<" then
-		return c < 0
-	elseif op == "==" or op == "=" then
-		return c == 0
-	elseif op == "~=" then
-		return c ~= 0
-	elseif op == "~>" then
-		-- Pessimistic: ~> 1.2 means >= 1.2 and < 1.3; ~> 1 means >= 1 and < 2
-		if c < 0 then return false end
-		const cv = parseVer(constraint)
-		const upper = {}
-		for i = 1, #cv - 1 do upper[i] = cv[i] end
-		const last = math.max(#cv - 1, 1)
-		upper[last] = (upper[last] or cv[1] or 0) + 1
-		return cmpVer(parseVer(ver), upper) < 0
+	for _, version in ipairs(sorted) do
+		if versions.startsWith(versions.parse(version), wanted) then return version end
 	end
-
-	return false
+	return nil
 end
 
 --- Versions of `name` matching `constraint`, newest first.
@@ -253,27 +188,24 @@ end
 ---@return { version: string, entries: rocked.ManifestEntry[] }[]? matches
 ---@return string? err
 local function matching(manifest, name, constraint)
-	const versions, err = manifest:package(name)
-	if not versions then return nil, err or "Package not found in luarocks: " .. name end
+	const known, err = manifest:package(name)
+	if not known then return nil, err or "Package not found in luarocks: " .. name end
 
 	local sorted = {} ---@type string[]
-	for version in pairs(versions) do sorted[#sorted + 1] = version end
-	table.sort(sorted, |a, b| -> cmpVer(parseVer(a), parseVer(b)) > 0)
-
-	const constraints = {} ---@type { op: string, version: string }[]
-	for op, version in (constraint or ""):gmatch("([><=~!]+)%s*([%d%.%-]+)") do
-		constraints[#constraints + 1] = { op = op, version = version }
-	end
-	if constraint and constraint ~= "" and #constraints == 0 then
-		const version = matchExactOrPrefix(versions, constraint)
+	for version in pairs(known) do sorted[#sorted + 1] = version end
+	table.sort(sorted, |one, other| -> versions.compare(versions.parse(one), versions.parse(other)) > 0)
+	const wanted = constraint or ""
+	const isPlain = wanted:find("^%s*[%w%._%-]+%s*$") ~= nil
+	if isPlain then
+		const version = findPlain(sorted, wanted)
 		sorted = version and { version } or {}
 	end
 
 	const matches = {}
 	for _, version in ipairs(sorted) do
-		local isMatch = true
-		for _, each in ipairs(constraints) do isMatch = isMatch and manifests.satisfies(version, each.op, each.version) end
-		if isMatch then matches[#matches + 1] = { version = version, entries = assert(versions[version]) } end
+		if isPlain or versions.satisfies(version, wanted) then
+			matches[#matches + 1] = { version = version, entries = assert(known[version]) }
+		end
 	end
 	return matches
 end

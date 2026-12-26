@@ -44,6 +44,11 @@ const rocked = {}
 ---@field install_variables table<string, string>?
 ---@field build_command string?
 ---@field install_command string?
+---@field build_pass boolean?
+---@field install_pass boolean?
+---@field cmake string? # Instead of a CMakeLists.txt.
+---@field patches table<string, string>?
+---@field extra_files table<string, string>?
 
 --- The rockspec `test` section: `type` selects the backend, `script`/`command` are
 --- the command backend's payload, `flags` are prepended to the runner's args.
