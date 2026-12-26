@@ -290,7 +290,7 @@ test.it("polyfills are reachable from backends but not from rockspecs", function
 	-- The luarocks.* modules wrap host fs/path/process, so they exist for one
 	-- purpose: letting a custom build backend run. A rockspec must not be able
 	-- to obtain them.
-	const luarocks = require("rocked.luarocks")
+	const luarocks = require("rocked.backend")
 	const backendEnv = {}
 	for _, name in ipairs(luarocks.backendEnv()) do backendEnv[name] = true end
 	test.truthy(backendEnv["package"])

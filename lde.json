@@ -1,6 +1,6 @@
 {
 	"name": "rocked",
-	"description": "Reads rockspecs in a sandbox, and runs the build and test backends of LuaRocks.",
+	"description": "Reads rockspecs and the lists of luarocks.org, and runs the build and test backends of LuaRocks.",
 	"authors": [
 		"David Cruz <david@bycruz.dev>"
 	],

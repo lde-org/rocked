@@ -1,5 +1,5 @@
 const lua = require("lua-sys")
-const luarocks = require("rocked.luarocks")
+const luarocks = require("rocked.backend")
 
 const rocked = {}
 
