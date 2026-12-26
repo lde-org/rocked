@@ -195,7 +195,7 @@ local STANDARD_MODULES = [==[
 ---@return T resultOrErr
 local function sandbox(opts, names, fn)
 	opts = opts or {}
-	local state = lua.new()
+	local state = lua:lde():new()
 	const g = state:globals()
 	local reachesModules = false
 	for _, name in ipairs(names) do
@@ -211,7 +211,9 @@ local function sandbox(opts, names, fn)
 		packageTable:set("cpath", opts.cpath or "")
 	end
 
-	state:setHook(function()
+	-- lua-sys adds it in a way that has no type.
+	const hooked = state --[[@as unknown]] --[[@as { setHook: fun(self: unknown, fn: fun(), mask: string, count: integer) }]]
+	hooked:setHook(function()
 		error("Rockspec took too long to run")
 	end, "count", opts.instructionLimit or DEFAULT_INSTRUCTION_LIMIT)
 	state:setMemoryLimit(opts.memoryLimit or DEFAULT_MEMORY_LIMIT)
@@ -241,7 +243,7 @@ end
 
 --- The sandbox needs lua-sys for chunk modes and memory limits.
 local function checkSandboxSupport()
-	const probe = lua.new()
+	const probe = lua:lde():new()
 	const hasMemoryLimit = type(probe.setMemoryLimit) == "function"
 	const hasChunkMode   = type(probe:load("", "probe").setMode) == "function"
 	probe:close()
@@ -251,7 +253,7 @@ local function checkSandboxSupport()
 	if not hasMemoryLimit then missing[#missing + 1] = "State:setMemoryLimit" end
 	if #missing > 0 then
 		error("rocked needs a lua-sys with " .. table.concat(missing, " and ") ..
-			" (0.1.2 or later)", 0)
+			"", 0)
 	end
 end
 checkSandboxSupport()
