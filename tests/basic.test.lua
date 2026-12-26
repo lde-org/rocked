@@ -308,7 +308,7 @@ test.it("polyfills are reachable from backends but not from rockspecs", function
 			source = { url = "u" }
 		]]):format(name))
 		test.falsy(ok, "a rockspec must not be able to require " .. name)
-		test.notEqual((err --[[@as string]]):find("attempt to call global 'require'"), nil)
+		test.includes(tostring(err), "attempt to call global 'require'")
 	end
 end)
 

@@ -10,7 +10,9 @@ const env = require("env")
 --- LuaRocks API polyfills for backend sandboxes, built on fs, path and process.
 
 -- Shell prefix for fs.execute, allocated once at module load.
-const SHELL = jit.os == "Windows" and { "cmd", "/c" } or { "sh", "-c" }
+const SHELL, SHELL_FLAG = jit.os == "Windows" and "cmd" or "sh", jit.os == "Windows" and "/c" or "-c"
+
+const PLATFORMS = { Windows = "windows", OSX = "osx" } ---@type table<string, string>
 
 --- Maps an action name to a callback receiving the detail and returning whether it may proceed.
 ---@param permissions rocked.Permissions?
@@ -32,7 +34,7 @@ local function runCommand(cmd, cwd, permissions)
 	-- cmd.exe re-parses with its own quote rules, so pass the string verbatim (unsafe) on Windows.
 	local opts = jit.os == "Windows" and { unsafe = true } or nil
 	if cwd then opts = opts or {}; opts.cwd = cwd end
-	const code = process.exec(SHELL[1], { SHELL[2], cmd }, opts)
+	const code = process.exec(SHELL, { SHELL_FLAG, cmd }, opts)
 	return code == 0
 end
 
@@ -127,8 +129,7 @@ function luarocks.setup(state, opts)
 	local cwd = opts.cwd or ""
 	const libDir = opts.libDir or ""
 
-	const platform = jit.os == "Windows" and "windows"
-		or (jit.os == "OSX" and "osx" or "unix")
+	const platform = PLATFORMS[jit.os] or "unix"
 
 	local ext = platform == "windows" and "dll"
 		or (platform == "osx" and "dylib")
@@ -142,11 +143,13 @@ function luarocks.setup(state, opts)
 		make_dir          = fs.mkdirAll,
 		copy              = copyWithMode,
 		delete            = fs.delete,
+		---@param cmd string
 		execute           = function(cmd) return runCommand(cmd, cwd ~= "" ? cwd : nil, opts.permissions) end,
 		is_tool_available = toolAvailable,
 		current_dir       = env.cwd,
 		absolute_name     = absoluteName,
 		make_temp_dir     = makeTempDir,
+		---@param s unknown
 		Q                 = function(s)
 			return '"' .. tostring(s):gsub('"', '\\"') .. '"'
 		end,
@@ -181,7 +184,8 @@ function luarocks.setup(state, opts)
 		lua_version            = "5.1",
 		luajit_version         = jit.version,
 		cache                  = { luajit_version = jit.version },
-		is_platform            = function(os) return os == platform end,
+		---@param name string
+		is_platform            = function(name) return name == platform end,
 		external_lib_extension = ext,
 		lib_extension          = ext,
 		variables              = variables,
@@ -189,6 +193,7 @@ function luarocks.setup(state, opts)
 	loaded["luarocks.util"] = {
 		get_luajit_version = || -> jit.version,
 		printout           = print,
+		---@param message unknown
 		printerr           = function(message) if opts.onMessage then opts.onMessage(tostring(message)) end end,
 	}
 

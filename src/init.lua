@@ -108,7 +108,8 @@ const BYTECODE_SIGNATURE = 27
 const ROCKSPEC_ENV = {}
 
 --- Guest functions are rejected; only data crosses the boundary.
----@param v any
+---@param v unknown
+---@return unknown
 local function materialize(v)
 	if type(v) == "function" then
 		error("rockspec contains executable values (functions); only data is supported", 0)
@@ -117,7 +118,7 @@ local function materialize(v)
 	local mt = getmetatable(v)
 	if not (mt and rawget(mt, "_is_lua_value") == true) then return v end
 	local out = {}
-	for k, val in v:pairs() do
+	for k, val in (v --[[@as lua.Table]]):pairs() do
 		out[materialize(k)] = materialize(val)
 	end
 	return out
@@ -172,9 +173,10 @@ local CACHE_CLEAR = [==[
 --- guest on the interpreter, so the count hook fires) and a memory cap.
 ---@param opts rocked.SandboxOpts?
 ---@param names string[] # the sandbox's whole global environment
----@param fn fun(state: lua.State, names: string[]): any, any
----@return any ok
----@return any resultOrErr
+---@generic T
+---@param fn fun(state: lua.State, names: string[]): boolean, T
+---@return boolean ok
+---@return T resultOrErr
 local function sandbox(opts, names, fn)
 	opts = opts or {}
 	local state = lua.new()
@@ -241,23 +243,23 @@ const ROCKSPEC_FIELDS = {
 	"external_dependencies", "build", "test", "variables",
 }
 
----@overload fun(spec: string): false, string?
----@overload fun(spec: string): true, rocked.raw.Output
 ---@param spec string
 ---@param permissions rocked.Permissions? # per-action gates for sandbox side effects
+---@return boolean ok
+---@return rocked.raw.Output|string|nil resultOrErr # What it says, or why it could not be read.
 function rocked.parse(spec, permissions)
 	return sandbox({ permissions = permissions }, ROCKSPEC_ENV, function(state, names)
 		const chunk, env = loadInEnv(state, names, spec, "t")
 		const ok, err = chunk:pcall()
 		if not ok then return false, err end
 
-		local out = {}
+		local out = {} ---@type table<string, unknown>
 		for _, field in ipairs(ROCKSPEC_FIELDS) do
 			const v = env:get(field)
 			if v ~= nil then out[field] = materialize(v) end
 		end
 
-		local build = out.build
+		local build = out.build --[[@as { type: string? }?]]
 		if not build then
 			-- Format 3.0+ defaults to a builtin build; older formats require one.
 			const format = out.rockspec_format
@@ -325,7 +327,7 @@ local TEST_BACKEND_DRIVER = [[
 
 --- The one sandbox that gets the luarocks.* polyfills, spared from the module-cache strip.
 ---@param testType string
----@param rockspec table # Host-side rockspec data (coerced into the guest)
+---@param rockspec unknown # Host-side rockspec data (coerced into the guest)
 ---@param args string[] # flags + CLI args, as LuaRocks passes them
 ---@param opts rocked.SandboxOpts?
 ---@return boolean ok
@@ -335,14 +337,14 @@ function rocked.runTestBackend(testType, rockspec, args, opts)
 	return sandbox(backendOpts, luarocks.backendEnv(), function(state, names)
 		luarocks.setup(state, backendOpts)
 		const chunk = loadInEnv(state, names, TEST_BACKEND_DRIVER, "@rocked-test-backend")
-		const ok, err = chunk:pcall(testType, state:table(rockspec), state:table(args))
+		const ok, err = chunk:pcall(testType, state:table(rockspec --[[@as table<string, unknown>]]), state:table(args))
 		if ok then return true end
 		return false, err --[[@as string?]]
 	end)
 end
 
 ---@param buildType string
----@param rockspec table # Host-side rockspec data (coerced into the guest)
+---@param rockspec unknown # Host-side rockspec data (coerced into the guest)
 ---@param opts rocked.SandboxOpts?
 ---@return boolean ok
 ---@return string? err
@@ -351,7 +353,7 @@ function rocked.runBackend(buildType, rockspec, opts)
 	return sandbox(backendOpts, luarocks.backendEnv(), function(state, names)
 		luarocks.setup(state, backendOpts)
 		const chunk = loadInEnv(state, names, BACKEND_DRIVER, "@rocked-backend")
-		const ok, err = chunk:pcall(buildType, state:table(rockspec))
+		const ok, err = chunk:pcall(buildType, state:table(rockspec --[[@as table<string, unknown>]]))
 		if ok then return true end
 		return false, err --[[@as string?]]
 	end)
