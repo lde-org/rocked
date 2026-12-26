@@ -1,0 +1,19 @@
+{
+	"name": "rocked",
+	"description": "Reads rockspecs in a sandbox, and runs the build and test backends of LuaRocks.",
+	"authors": [
+		"David Cruz <david@bycruz.dev>"
+	],
+	"version": "0.1.0",
+	"dependencies": {
+		"fs": { "version": "0.3" },
+		"path": { "version": "^0.1.0" },
+		"process": { "version": "^0.1.1" },
+		"env": { "version": "0.1" },
+		"lua-sys": { "version": "^0.1.2" }
+	},
+	"devDependencies": {
+		"curl-sys": { "version": "0.1" },
+		"lde-test": { "git": "https://github.com/lde-org/lde" }
+	}
+}
