@@ -8,7 +8,7 @@
 	"dependencies": {
 		"fs": { "version": "0.3" },
 		"path": { "version": "^0.1.0" },
-		"process": { "version": "^0.1.1" },
+		"process": { "version": "^0.1.4" },
 		"env": { "version": "0.1" },
 		"lua-sys": { "version": "^0.1.2" }
 	},
