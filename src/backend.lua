@@ -74,12 +74,15 @@ const MAX_ERROR = 4000
 ---@param command string
 ---@param opts rocked.SandboxOpts
 ---@param isQuiet boolean? # Whether a failure is only an answer.
+---@param isPlain boolean? # As `os.execute` does it: who calls that knows about the quotes.
 ---@return boolean
-local function execute(command, opts, isQuiet)
+local function execute(command, opts, isQuiet, isPlain)
 	const allow = opts.permissions?.execute
 	if allow and allow(command) == false then return false end
-	-- cmd.exe has its own rules for quotes, so it gets the text as it is.
-	const code, _, err = process.exec(SHELL, { SHELL_FLAG, command }, isWindows and { unsafe = true } or nil)
+	-- cmd.exe takes the first and the last quote of a line away, which may be those of two paths. With /s it is always the
+	-- first and the last one of all.
+	const args = isWindows and not isPlain and { "/d", "/s", SHELL_FLAG, '"' .. command .. '"' } or { SHELL_FLAG, command }
+	const code, _, err = process.exec(SHELL, args, isWindows and { unsafe = true } or nil)
 	if code == 0 then return true end
 	-- A backend says that something failed, and not why.
 	if opts.onMessage and not isQuiet and err and err ~= "" then opts.onMessage(command .. ":\n" .. err:sub(-MAX_ERROR)) end
@@ -120,7 +123,8 @@ local function getHost(opts)
 		makeExecutable = function(file) if not isWindows then fs.chmod(file, 0x1ed) end end, -- rwxr-xr-x
 		---@param command string
 		---@param isQuiet boolean?
-		execute = function(command, isQuiet) return execute(command, opts, isQuiet) end,
+		---@param isPlain boolean?
+		execute = function(command, isQuiet, isPlain) return execute(command, opts, isQuiet, isPlain) end,
 		---@param message string
 		message = function(message) if opts.onMessage then opts.onMessage(message) end end,
 		---@param one string

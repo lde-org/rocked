@@ -13,7 +13,7 @@
 ---@field copy fun(from: string, to: string): boolean
 ---@field move fun(from: string, to: string): boolean
 ---@field makeExecutable fun(file: string)
----@field execute fun(command: string, isQuiet: boolean?): boolean
+---@field execute fun(command: string, isQuiet: boolean?, isPlain: boolean?): boolean
 ---@field message fun(text: string)
 ---@field compareVersions fun(one: string, other: string): number
 ---@field satisfies fun(version: string, constraint: string): boolean
@@ -243,7 +243,7 @@ return function(host)
 	---@param command string?
 	os.execute = function(command)
 		if command == nil then return 1 end
-		return host.execute(command) and 0 or 256
+		return host.execute(command, false, true) and 0 or 256
 	end
 	print = function() end
 	-- As the real one does, for `io.write(a):write(b)`.

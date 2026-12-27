@@ -4,11 +4,11 @@
 	"authors": [
 		"David Cruz <david@bycruz.dev>"
 	],
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"dependencies": {
 		"fs": { "version": "^0.3.7" },
 		"path": { "version": "^0.1.1" },
-		"process": { "version": "^0.1.4" },
+		"process": { "version": "^0.1.6" },
 		"env": { "version": "0.1" },
 		"lua-sys": { "version": "^0.2.2", "features": ["lde", "high"] }
 	},

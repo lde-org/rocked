@@ -59,6 +59,13 @@ test.it("arguments of programs stay what they are", function()
 		assert(fs.make_dir("with space"))
 		assert(fs.execute(cfg.is_platform("windows") and "dir" or "ls", "with space"))
 		assert(not fs.execute("exit 3"))
+		if cfg.is_platform("windows") then
+			local file = assert(io.open("with space/say.cmd", "w"))
+			file:write("@echo %~1> said.txt")
+			file:close()
+			assert(fs.execute(fs.Q(fs.absolute_name("with space/say")), "a b"))
+			assert(io.open("said.txt"):read("*l") == "a b")
+		end
 		local show = cfg.is_platform("windows") and 'echo %NAME%> out.txt' or 'printf %s "$NAME" > out.txt'
 		if not cfg.is_platform("windows") then
 			assert(fs.execute_env({ NAME = "it's $HOME" }, show))
