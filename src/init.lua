@@ -1,3 +1,4 @@
+const environment = require("env")
 const lua = require("lua-sys")
 const luarocks = require("rocked.backend")
 
@@ -83,6 +84,22 @@ const rocked = {}
 ---@field test rocked.raw.Test?
 ---@field build rocked.raw.Build
 
+--- Runs something in another directory.
+---@generic T
+---@param dir string?
+---@param body fun(): boolean, T
+---@return boolean
+---@return T
+local function runIn(dir, body)
+	if not dir then return body() end
+	const before = environment.cwd()
+	environment.chdir(dir)
+	const isDone, one, other = pcall(body)
+	environment.chdir(before)
+	if not isDone then error(one, 0) end
+	return one, other
+end
+
 const DEFAULT_INSTRUCTION_LIMIT = 1e7
 const DEFAULT_MEMORY_LIMIT = 64 * 1024 * 1024
 const BYTECODE_SIGNATURE = 27
@@ -93,8 +110,15 @@ const BYTECODE_SIGNATURE = 27
 ---@class rocked.SandboxOpts
 ---@field packagePath string? # package.path for require() inside the sandbox
 ---@field cpath string?
----@field cwd string? # working directory for fs.execute
+---@field cwd string? # Where the backend starts. That of the whole process changes meanwhile.
 ---@field libDir string? # what luarocks.path.lib_dir() resolves to
+---@field tree string? # Where rocks are installed, as LuaRocks does it. Backends look for others in there.
+---@field modulesDir string? # Where the modules of all rocks are.
+---@field name string? # Of the rock which is built.
+---@field version string?
+---@field download (fun(url: string, file: string): boolean?, string?)?
+---@field unpack (fun(archive: string, dir: string): boolean?, string?)?
+---@field gunzip (fun(file: string, target: string): boolean?, string?)?
 ---@field instructionLimit number?
 ---@field memoryLimit number? # bytes the guest state may hold; 0 removes the cap
 ---@field permissions rocked.Permissions? # per-action gates; unlisted actions default to allow
@@ -321,12 +345,56 @@ end
 --- A named constant so the long literal is not an unindented argument expression.
 local BACKEND_DRIVER = [[
 	local build_type, rockspec = ...
-	-- rockspec:type() is a method on the (guest-coerced) rockspec. It
-	-- must live guest-side: a host callback would receive the table as
-	-- its self argument, which the bridge cannot pass.
-	rockspec.type = function() return "rockspec" end
+	-- What LuaRocks adds when it reads one.
+	local cfg, dir = require("luarocks.core.cfg"), require("luarocks.dir")
+	local vers, queries = require("luarocks.core.vers"), require("luarocks.queries")
+	setmetatable(rockspec, { __index = {
+		type = function() return "rockspec" end,
+		format_is_at_least = function(self, version)
+			return vers.parse_version(self.rockspec_format or "1.0") >= vers.parse_version(version)
+		end,
+	} })
+	local variables = {}
+	for _, list in ipairs({ cfg.variables, rockspec.variables or {} }) do
+		for name, value in pairs(list) do variables[name] = value end
+	end
+	rockspec.variables, rockspec.rocks_provided = variables, cfg.rocks_provided
+	local source = rockspec.source
+	if source and source.url then
+		source.protocol, source.pathname = dir.split_url(source.url)
+		source.file = source.file or dir.base_name(source.url)
+		source.dir_set = source.dir ~= nil
+		source.dir = source.dir or dir.deduce_base_dir(source.url)
+	end
+	for _, field in ipairs({ "dependencies", "build_dependencies", "test_dependencies" }) do
+		local list = {}
+		for index, text in ipairs(rockspec[field] or {}) do list[index] = assert(queries.from_dep_string(text)) end
+		rockspec[field] = list
+	end
 	local driver = require("luarocks.build." .. build_type)
+	-- Whoever runs the backend installs what the rockspec names. A backend may add to it, and nobody else knows about that.
+	local fs, path, isKnown = require("luarocks.fs"), require("luarocks.path"), {}
+	local function eachFile(visit)
+		for kind, files in pairs(rockspec.build and rockspec.build.install or {}) do
+			for key, file in pairs(files) do visit(kind, key, file) end
+		end
+	end
+	eachFile(function(kind, key, file) isKnown[kind .. "\n" .. key .. "\n" .. file] = true end)
 	local result, buildErr = driver.run(rockspec, false)
+	require("luarocks.util").run_scheduled_functions()
+	if result == true then
+		eachFile(function(kind, key, file)
+			local get = path[kind .. "_dir"]
+			if isKnown[kind .. "\n" .. key .. "\n" .. file] or not get then return end
+			local place = dir.base_name(file)
+			if type(key) == "string" then
+				place = (kind == "lua" or kind == "lib") and dir.path(path.module_to_path(key), place) or key
+			end
+			local target = dir.path(get(rockspec.name, rockspec.version), place)
+			fs.make_dir(dir.dir_name(target))
+			assert(fs.copy(file, target, kind == "bin" and "exec" or nil))
+		end)
+	end
 	if result ~= true then
 		error(tostring(buildErr or "backend returned false"), 0)
 	end
@@ -356,13 +424,13 @@ local TEST_BACKEND_DRIVER = [[
 ---@return string? err
 function rocked.runTestBackend(testType, rockspec, args, opts)
 	const backendOpts = opts or {}
-	return sandbox(backendOpts, luarocks.backendEnv(), function(state, names)
+	return runIn(backendOpts.cwd, || -> sandbox(backendOpts, luarocks.backendEnv(), function(state, names)
 		luarocks.setup(state, backendOpts)
 		const chunk = loadInEnv(state, names, TEST_BACKEND_DRIVER, "@rocked-test-backend")
 		const ok, err = chunk:pcall(testType, state:table(rockspec --[[@as table<string, unknown>]]), state:table(args))
 		if ok then return true end
 		return false, err --[[@as string?]]
-	end)
+	end))
 end
 
 ---@param buildType string
@@ -372,13 +440,15 @@ end
 ---@return string? err
 function rocked.runBackend(buildType, rockspec, opts)
 	const backendOpts = opts or {}
-	return sandbox(backendOpts, luarocks.backendEnv(), function(state, names)
+	const about = rockspec --[[@as { name: string?, version: string? }]]
+	backendOpts.name, backendOpts.version = backendOpts.name or about.name, backendOpts.version or about.version
+	return runIn(backendOpts.cwd, || -> sandbox(backendOpts, luarocks.backendEnv(), function(state, names)
 		luarocks.setup(state, backendOpts)
 		const chunk = loadInEnv(state, names, BACKEND_DRIVER, "@rocked-backend")
 		const ok, err = chunk:pcall(buildType, state:table(rockspec --[[@as table<string, unknown>]]))
 		if ok then return true end
 		return false, err --[[@as string?]]
-	end)
+	end))
 end
 
 return rocked

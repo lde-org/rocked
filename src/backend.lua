@@ -1,234 +1,192 @@
-local fs = require("fs")
-local path = require("path")
-local process = require("process")
+--- The modules of LuaRocks which its backends use. They are in `rocked.api`, and run where the backend runs. What they need
+--- from outside is here: functions which take and return only strings, numbers and booleans, as nothing else gets across.
 const env = require("env")
+const fs = require("fs")
+const path = require("path")
+const process = require("process")
+const versions = require("rocked.version")
 
--- Declared so the language server sees the rawfs fields (chmod) fs.copy uses.
----@class fs
----@field chmod fun(p: string, mode: number): boolean
+const isWindows = jit.os == "Windows"
+const SHELL, SHELL_FLAG = isWindows and "cmd" or "sh", isWindows and "/c" or "-c"
 
---- LuaRocks API polyfills for backend sandboxes, built on fs, path and process.
+-- What LuaRocks says about a system, the most general one first.
+const PLATFORMS = { ---@type table<string, string>
+	Windows = "windows win32 mingw mingw32", OSX = "unix bsd macosx macos", Linux = "unix linux", BSD = "unix bsd freebsd",
+}
+const EXTENSIONS = { Windows = "dll", OSX = "dylib" } ---@type table<string, string>
+const PROCESSORS = { x64 = "x86_64", x86 = "x86", arm64 = "aarch64", arm = "arm" } ---@type table<string, string>
 
--- Shell prefix for fs.execute, allocated once at module load.
-const SHELL, SHELL_FLAG = jit.os == "Windows" and "cmd" or "sh", jit.os == "Windows" and "/c" or "-c"
+const luarocks = {}
 
-const PLATFORMS = { Windows = "windows", OSX = "osx" } ---@type table<string, string>
+--- What a backend itself sees. The modules it requires have all of Lua.
+const GLOBALS = {
+	"string", "table", "math", "package",
+	"assert", "error", "getmetatable", "ipairs", "next", "pairs", "pcall", "rawequal", "rawget", "rawset", "require", "select",
+	"setmetatable", "tonumber", "tostring", "type", "unpack", "xpcall",
+}
 
---- Maps an action name to a callback receiving the detail and returning whether it may proceed.
----@param permissions rocked.Permissions?
----@param action string
----@param detail string
----@return boolean
-local function checkPermission(permissions, action, detail)
-	const allow = permissions?.[action]
-	if allow == nil then return true end
-	if type(allow) == "function" then return allow(detail) ~= false end
-	return allow ~= false
-end
-
----@param cmd string
----@param cwd string?
----@param permissions rocked.Permissions?
-local function runCommand(cmd, cwd, permissions)
-	if not checkPermission(permissions, "execute", cmd) then return false end
-	-- cmd.exe re-parses with its own quote rules, so pass the string verbatim (unsafe) on Windows.
-	local opts = jit.os == "Windows" and { unsafe = true } or nil
-	if cwd then opts = opts or {}; opts.cwd = cwd end
-	const code = process.exec(SHELL, { SHELL_FLAG, cmd }, opts)
-	return code == 0
-end
+---@return string[]
+function luarocks.backendEnv() return GLOBALS end
 
 ---@param tool string
 ---@return boolean
-local function toolAvailable(tool)
-	const sep = jit.os == "Windows" and ";" or ":"
-	const exe = jit.os == "Windows" and (tool .. ".exe") or tool
-	for dir in (os.getenv("PATH") or ""):gmatch("[^" .. sep .. "]+") do
-		if dir ~= "" and fs.exists(path.join(tostring(dir), exe)) then return true end
+local function isToolAvailable(tool)
+	const endings = isWindows and { "", ".exe", ".cmd", ".bat" } or { "" } ---@type string[]
+	const isPath = tool:find("[/\\]") ~= nil
+	for dir in (isPath and "." or env.var("PATH") or ""):gmatch(isWindows and "[^;]+" or "[^:]+") do
+		for _, ending in ipairs(endings) do
+			if fs.isfile(isPath and tool .. ending or path.join(dir, tool .. ending)) then return true end
+		end
 	end
 	return false
 end
 
---- fs.copy with LuaRocks' "exec" mode (chmod +x on POSIX).
----@param src string
----@param dst string
----@param mode string?
----@return boolean ok
----@return string? err
-local function copyWithMode(src, dst, mode)
-	local ok, err = fs.copy(src, dst)
-	if ok and mode == "exec" and jit.os ~= "Windows" then
-		fs.chmod(dst, tonumber("755", 8))
+---@param dir string
+---@param into string[]
+---@param prefix string
+local function addNames(dir, into, prefix)
+	for entry in fs.readdir(dir) or || -> nil do
+		into[#into + 1] = prefix .. entry.name
+		if entry.type == "dir" then addNames(path.join(dir, entry.name), into, prefix .. entry.name .. "/") end
 	end
-	return ok, err
 end
 
----@param p string
----@param relativeTo string?
+---@param dir string
 ---@return string
-local function absoluteName(p, relativeTo)
-	relativeTo = relativeTo or env.cwd()
-	if path.isAbsolute(p) then return path.normalize(p) end
-	return path.normalize(path.join(relativeTo, p))
+local function list(dir)
+	const names = {} ---@type string[]
+	for entry in fs.isdir(dir) and fs.readdir(dir) or || -> nil do names[#names + 1] = entry.name end
+	table.sort(names)
+	return table.concat(names, "\n")
+end
+
+---@param dir string
+---@return string
+local function find(dir)
+	const names = {} ---@type string[]
+	if fs.isdir(dir) then addNames(dir, names, "") end
+	table.sort(names)
+	return table.concat(names, "\n")
+end
+
+const MAX_ERROR = 4000
+
+---@param command string
+---@param opts rocked.SandboxOpts
+---@param isQuiet boolean? # Whether a failure is only an answer.
+---@return boolean
+local function execute(command, opts, isQuiet)
+	const allow = opts.permissions?.execute
+	if allow and allow(command) == false then return false end
+	-- cmd.exe has its own rules for quotes, so it gets the text as it is.
+	const code, _, err = process.exec(SHELL, { SHELL_FLAG, command }, isWindows and { unsafe = true } or nil)
+	if code == 0 then return true end
+	-- A backend says that something failed, and not why.
+	if opts.onMessage and not isQuiet and err and err ~= "" then opts.onMessage(command .. ":\n" .. err:sub(-MAX_ERROR)) end
+	return false
+end
+
+---@param file string
+---@return boolean
+local function delete(file)
+	if fs.isdir(file) and not fs.islink(file) then return fs.rmdir(file) ~= false end
+	return fs.delete(file)
 end
 
 ---@param name string
-local function makeTempDir(name)
-	local p = path.join(env.tmpdir(), name)
-	fs.mkdirAll(p)
-	return p
+---@return fun(): boolean, string
+local function missing(name)
+	return function() return false, "a backend wants to " .. name .. ", and nothing here can" end
 end
 
---- Multiple values because host callbacks return only primitives; the guest assembles them.
----@param dir string
-local function listDirNames(dir)
-	const names = {}
-	const iter = fs.readdir(dir)
-	if iter then
-		for entry in iter do names[#names + 1] = entry.name end
+---@param opts rocked.SandboxOpts
+---@return table<string, function>
+local function getHost(opts)
+	return {
+		exists = fs.exists, isDir = fs.isdir, isFile = fs.isfile, list = list, find = find, delete = delete,
+		currentDir = env.cwd, changeDir = env.chdir, isToolAvailable = isToolAvailable,
+		---@param dir string
+		makeDir = function(dir)
+			fs.mkdirAll(dir)
+			return fs.isdir(dir)
+		end,
+		---@param from string
+		---@param to string
+		copy = function(from, to) return fs.copy(from, to) and fs.isfile(to) end,
+		---@param from string
+		---@param to string
+		move = function(from, to) return (fs.move(from, to)) end,
+		---@param file string
+		makeExecutable = function(file) if not isWindows then fs.chmod(file, 0x1ed) end end, -- rwxr-xr-x
+		---@param command string
+		---@param isQuiet boolean?
+		execute = function(command, isQuiet) return execute(command, opts, isQuiet) end,
+		---@param message string
+		message = function(message) if opts.onMessage then opts.onMessage(message) end end,
+		---@param one string
+		---@param other string
+		compareVersions = function(one, other) return versions.compare(versions.parse(one), versions.parse(other)) end,
+		---@param version string
+		---@param constraint string
+		satisfies = function(version, constraint) return versions.satisfies(version, constraint) end,
+		download = opts.download or missing("download something"),
+		unpack = opts.unpack or missing("unpack an archive"),
+		gunzip = opts.gunzip or missing("unpack a file"),
+	}
+end
+
+--- Puts the functions into a table there. A list comes as one text, as there is a limit for the number of results.
+const COLLECT = [==[
+	local count, host, names = select("#", ...), {}, { ... }
+	for index = 1, count, 2 do host[names[index]] = names[index + 1] end
+	for _, name in ipairs({ "list", "find" }) do
+		local get = host[name]
+		host[name] = function(dir)
+			local found = {}
+			for item in get(dir):gmatch("[^\n]+") do found[#found + 1] = item end
+			return found
+		end
 	end
-	return unpack(names)
+	return host
+]==]
+
+const PARTS = { "base", "files", "versions", "tree", "builtin", "json" }
+
+---@param opts rocked.SandboxOpts
+---@return table<string, string>
+local function getVariables(opts)
+	const libDir = opts.libDir or ""
+	const variables = { ---@type table<string, string>
+		LUA = opts.luaBin or "lua", LUA_INCDIR = opts.luaIncDir or "", LUA_LIBDIR = opts.luaLibDir or "", LUA_DIR = opts.luaDir or "",
+		LIBDIR = libDir, LUADIR = libDir,
+	}
+	for name, value in pairs(opts.variables or {}) do variables[name] = value end
+	return variables
 end
 
---- Relative paths, as multiple values for the guest to assemble.
----@param dir string
-local function findFiles(dir)
-	const files = {}
-	if fs.isdir(dir) then
-		for rel in fs.scan(dir, "**") do files[#files + 1] = rel end
-	end
-	return unpack(files)
-end
-
-const luarocks = {}
-
--- A backend needs `package` and the data libraries to require its driver, no I/O/process/debug/FFI.
-local BACKEND_LIBS = { "string", "table", "math", "package" }
-const BACKEND_FUNCS = {
-	"assert", "error", "getmetatable", "ipairs", "next", "pairs",
-	"pcall", "rawequal", "rawget", "rawset", "require", "select",
-	"setmetatable", "tonumber", "tostring", "type", "unpack", "xpcall",
-}
-
---- The globals a backend chunk may see. The sandbox builds its environment from this
---- list, so anything absent here is unreachable (no I/O, process, debug or FFI).
----@return string[]
-function luarocks.backendEnv()
-	const names = {}
-	for _, name in ipairs(BACKEND_LIBS) do names[#names + 1] = name end
-	for _, name in ipairs(BACKEND_FUNCS) do names[#names + 1] = name end
-	return names
-end
-
---- The package.loaded proxy coerces the modules into the guest by value, so require() returns them.
 ---@param state lua.State
 ---@param opts rocked.SandboxOpts?
 function luarocks.setup(state, opts)
 	opts = opts or {}
-
-	local cwd = opts.cwd or ""
-	const libDir = opts.libDir or ""
-
-	const platform = PLATFORMS[jit.os] or "unix"
-
-	local ext = platform == "windows" and "dll"
-		or (platform == "osx" and "dylib")
-		or "so"
-
-	const g = state:globals() --[[@as { package: { loaded: table<string, any> } }]]
-	const loaded = g.package.loaded
-	loaded["luarocks.fs"] = {
-		exists            = fs.exists,
-		is_dir            = fs.isdir,
-		make_dir          = fs.mkdirAll,
-		copy              = copyWithMode,
-		delete            = fs.delete,
-		---@param cmd string
-		execute           = function(cmd) return runCommand(cmd, cwd ~= "" ? cwd : nil, opts.permissions) end,
-		is_tool_available = toolAvailable,
-		current_dir       = env.cwd,
-		absolute_name     = absoluteName,
-		make_temp_dir     = makeTempDir,
-		---@param s unknown
-		Q                 = function(s)
-			return '"' .. tostring(s):gsub('"', '\\"') .. '"'
-		end,
-	}
-	loaded["luarocks.dir"] = {
-		path          = path.join,
-		dir_name      = path.dirname,
-		absolute_name = absoluteName,
-		normalize     = path.normalize,
-	}
-	-- `variables` mirrors LuaRocks' cfg.variables: backends read LUA/LUA_INCDIR/
-	-- LUA_LIBDIR/LIBDIR/LUADIR from it (the `command` backend runs $(LUA)).
-	---@type table<string, string>
-	const variables = {
-		LUA = opts.luaBin or "lua",
-		LUA_INCDIR = opts.luaIncDir or "",
-		LUA_LIBDIR = opts.luaLibDir or "",
-		LUA_DIR = opts.luaDir or "",
-		LIBDIR = libDir,
-		LUADIR = libDir,
-	}
-	if opts.variables then
-		for k, v in pairs(opts.variables) do variables[k] = v end
+	const functions = {} ---@type (string|function)[]
+	for name, call in pairs(getHost(opts)) do
+		functions[#functions + 1] = name
+		functions[#functions + 1] = call
 	end
+	const isCollected, host = state:load(COLLECT, "@rocked-host"):pcall(unpack(functions))
+	if not isCollected then error("rocked: " .. tostring(host), 0) end
 
-	loaded["luarocks.path"] = {
-		lib_dir     = |_name, _version| -> variables.LIBDIR,
-		lua_dir     = |_name, _version| -> variables.LUADIR,
-		bin_dir     = |_name, _version| -> variables.BINDIR or libDir,
-		conf_dir    = |_name, _version| -> variables.CONFDIR or libDir,
-		doc_dir     = |_name, _version| -> variables.DOCDIR or libDir,
-		install_dir = |_name, _version| -> variables.PREFIX or libDir,
-	}
-
-	loaded["luarocks.core.cfg"] = {
-		lua_version            = "5.1",
-		luajit_version         = jit.version,
-		cache                  = { luajit_version = jit.version },
-		---@param name string
-		is_platform            = function(name) return name == platform end,
-		external_lib_extension = ext,
-		lib_extension          = ext,
-		variables              = variables,
-	}
-	loaded["luarocks.util"] = {
-		get_luajit_version = || -> jit.version,
-		printout           = print,
-		---@param message unknown
-		printerr           = function(message) if opts.onMessage then opts.onMessage(tostring(message)) end end,
-	}
-
-	-- The bridge can't pass a guest env table to a host callback, so flattening happens guest-side.
-	local ok, err = state:load([[
-		local fs_list, fs_find = ...
-		-- Some go around luarocks.fs. What they print would be in the middle of what the program itself shows.
-		os.execute = function(command)
-			if command == nil then return 1 end
-			return package.loaded["luarocks.fs"].execute(command) and 0 or 256
-		end
-		print = function() end
-		io.write = function() return true end
-		io.stdout = { write = function(self) return self end, flush = function() end, setvbuf = function() end, close = function() end }
-		local fs = package.loaded["luarocks.fs"]
-		function fs.execute_env(envs, cmd)
-			local parts = {}
-			for k, v in pairs(envs or {}) do
-				parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
-			end
-			return fs.execute(table.concat(parts, " ") .. " " .. cmd)
-		end
-		function fs.list_dir(dir)
-			return { fs_list(dir) }
-		end
-		function fs.find(dir)
-			return { fs_find(dir) }
-		end
-	]]):pcall(listDirNames, findFiles)
-	if not ok then
-		error("failed to install luarocks polyfills: " .. tostring(err))
+	const about = state:table({
+		platforms = PLATFORMS[jit.os] or "unix", extension = EXTENSIONS[jit.os] or "so", arch = PROCESSORS[jit.arch] or jit.arch,
+		system = jit.os == "OSX" and "macosx" or jit.os:lower(), tree = opts.tree or opts.libDir or "",
+		modules = opts.modulesDir or opts.libDir or "", luaPath = opts.packagePath or "", luaCPath = opts.cpath or "",
+		name = opts.name or "", version = opts.version or "",
+	})
+	const variables = state:table(getVariables(opts))
+	for _, part in ipairs(PARTS) do
+		const load = require("rocked.api." .. part) --[[@as function]]
+		const isDone, err = state:load(string.dump(load), "@rocked-" .. part):pcall(host, variables, about)
+		if not isDone then error("rocked: cannot prepare '" .. part .. "': " .. tostring(err), 0) end
 	end
 end
 
